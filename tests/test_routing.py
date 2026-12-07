@@ -2257,3 +2257,39 @@ def test_optimized_route_never_walks_the_same_street_twice(client, auth_headers,
     waypoints = [tuple(p) for p in resp.json()["waypoints"]]
     assert not any(p == pytest.approx(_m(20, 60)) for p in waypoints)
     assert any(p == pytest.approx(_m(20, -30)) for p in waypoints)
+
+
+def test_fetch_osm_road_network_memory_cache_evicts_oldest_beyond_cap():
+    # Live-Overpass road data for unimported cities used to be kept forever,
+    # growing the production backend to 2.26 GB (memory is most of the bill).
+    routing_module._road_cache.clear()
+    with patch("src.routing._road_sqlite_get", return_value={"elements": []}):
+        for i in range(routing_module._ROAD_CACHE_MAX_ENTRIES + 1):
+            fetch_osm_road_network(float(i), 0.0, float(i) + 0.01, 0.01)
+    assert len(routing_module._road_cache) == routing_module._ROAD_CACHE_MAX_ENTRIES
+    assert _road_bbox_key(0.0, 0.0, 0.01, 0.01) not in routing_module._road_cache
+    routing_module._road_cache.clear()
+
+
+def test_fetch_osm_road_network_caps_cache_on_overpass_fetch_too():
+    routing_module._road_cache.clear()
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"elements": []}
+    with patch("src.routing._road_sqlite_get", return_value=None), \
+            patch("src.routing._road_sqlite_set"), \
+            patch("src.routing.requests.post", return_value=mock_resp):
+        for i in range(routing_module._ROAD_CACHE_MAX_ENTRIES + 1):
+            fetch_osm_road_network(float(i), 0.0, float(i) + 0.01, 0.01)
+    assert len(routing_module._road_cache) == routing_module._ROAD_CACHE_MAX_ENTRIES
+    routing_module._road_cache.clear()
+
+
+def test_in_memory_caches_stay_small():
+    # Each entry can be a whole neighbourhood's roads or shadow polygons, and
+    # Railway bills for memory the process holds. One route search needs at
+    # most 2 bboxes x MAX_SUN_SLICES shadow-polygon entries, and fewer of the
+    # rest; everything is also persisted (MySQL or the SQLite L2 cache).
+    assert routing_module._ROAD_CACHE_MAX_ENTRIES <= 5
+    assert routing_module._DB_ROADS_CACHE_MAX_ENTRIES <= 5
+    assert routing_module._SHADOW_POLYGON_CACHE_MAX_ENTRIES == 2 * routing_module.MAX_SUN_SLICES

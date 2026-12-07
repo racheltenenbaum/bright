@@ -43,7 +43,7 @@ MAX_SUN_ALT_FOR_TERRAIN_DEG: float = 25.0
 # Region-scoped since two regions can have numerically overlapping bboxes.
 # Capped in count, not bytes, since a single long-route entry can hold
 # 100k+ buildings — keep this modest.
-_DB_BUILDINGS_CACHE_MAX_ENTRIES = 20
+_DB_BUILDINGS_CACHE_MAX_ENTRIES = 5
 _db_buildings_bbox_cache: list[tuple[str, float, float, float, float, list]] = []
 
 
@@ -122,8 +122,17 @@ OVERPASS_URLS = [
 ]
 GOOGLE_ELEVATION_URL = "https://maps.googleapis.com/maps/api/elevation/json"
 
-# L1: in-memory cache (fast, lost on restart)
+# L1: in-memory cache (fast, lost on restart). Small on purpose — see
+# _ROAD_CACHE_MAX_ENTRIES in src/routing.py; evicted entries are still in
+# the SQLite L2 cache below.
+_OVERPASS_CACHE_MAX_ENTRIES = 5
 _overpass_cache: dict[str, list] = {}
+
+
+def _remember_buildings(key: str, buildings: list) -> None:
+    _overpass_cache[key] = buildings
+    if len(_overpass_cache) > _OVERPASS_CACHE_MAX_ENTRIES:
+        del _overpass_cache[next(iter(_overpass_cache))]
 
 # L1b: recent fetched bboxes, kept separately from the exact-match cache
 # above so a query can be served by any bbox that fully contains it, not
@@ -134,7 +143,7 @@ _overpass_cache: dict[str, list] = {}
 # contain nodes outside the first bbox), so without this the second call
 # always re-hits live Overpass for no reason. Capped to bound memory since
 # this never persists to SQLite or gets evicted otherwise.
-_BBOX_CACHE_MAX_ENTRIES = 200
+_BBOX_CACHE_MAX_ENTRIES = 5
 _overpass_bbox_cache: list[tuple[float, float, float, float, list]] = []
 
 
@@ -256,7 +265,7 @@ def _fetch_buildings_for_bbox(s: float, w: float, n: float, e: float) -> list | 
 
     cached = _sqlite_get(key)
     if cached is not None:
-        _overpass_cache[key] = cached
+        _remember_buildings(key, cached)
         return cached
 
     containing = _find_containing_cached_bbox(s, w, n, e)
@@ -285,7 +294,7 @@ def _fetch_buildings_for_bbox(s: float, w: float, n: float, e: float) -> list | 
             data = future.result()
             if data is not None:
                 buildings = extract_buildings_from_overpass(data)
-                _overpass_cache[key] = buildings
+                _remember_buildings(key, buildings)
                 _sqlite_set(key, buildings)
                 _remember_bbox(s, w, n, e, buildings)
                 return buildings

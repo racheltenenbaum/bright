@@ -64,8 +64,17 @@ EXCLUDED_SERVICE_SUBTYPES = {"driveway", "parking_aisle", "drive-through", "alle
 
 EARTH_RADIUS_M = 6_371_000.0
 
-# L1: in-memory cache
+# L1: in-memory cache. Small on purpose: Railway bills for the memory the
+# process holds, and this one used to be unbounded, growing the production
+# backend to 2.26 GB. Evicted entries are still in the SQLite L2 cache.
+_ROAD_CACHE_MAX_ENTRIES = 5
 _road_cache: dict[str, dict] = {}
+
+
+def _remember_road_network(key: str, data: dict) -> None:
+    _road_cache[key] = data
+    if len(_road_cache) > _ROAD_CACHE_MAX_ENTRIES:
+        del _road_cache[next(iter(_road_cache))]
 
 # L2: SQLite cache (shared DB with building cache)
 _CACHE_DB = os.path.join(os.path.dirname(__file__), "../overpass_cache.db")
@@ -189,7 +198,7 @@ def fetch_osm_road_network(s: float, w: float, n: float, e: float) -> dict:
 
     cached = _road_sqlite_get(key)
     if cached is not None:
-        _road_cache[key] = cached
+        _remember_road_network(key, cached)
         return cached
 
     query = (
@@ -212,7 +221,7 @@ def fetch_osm_road_network(s: float, w: float, n: float, e: float) -> dict:
         for future in as_completed(futures):
             data = future.result()
             if data is not None:
-                _road_cache[key] = data
+                _remember_road_network(key, data)
                 _road_sqlite_set(key, data)
                 return data
         return {"elements": []}
@@ -230,7 +239,7 @@ def fetch_osm_road_network(s: float, w: float, n: float, e: float) -> dict:
 # unrelated cached bbox could make pathfinding slower, not faster — the
 # opposite of the point. Region-scoped for the same reason as the buildings
 # cache. Capped in count, not bytes, for the same reason too.
-_DB_ROADS_CACHE_MAX_ENTRIES = 20
+_DB_ROADS_CACHE_MAX_ENTRIES = 5
 _db_roads_cache: dict[tuple[str, str], list[dict]] = {}
 
 
@@ -495,7 +504,9 @@ def nearest_node_in_set(graph: nx.DiGraph, lat: float, lng: float, node_set: set
 # inaccuracy — smaller than other approximations already in the system
 # (flat-terrain assumption, simplified footprints).
 _SUN_ANGLE_BUCKET_DEG = 1.0
-_SHADOW_POLYGON_CACHE_MAX_ENTRIES = 20
+# One route search needs at most MAX_SUN_SLICES entries for each of its two
+# building lists (/sun/optimized-route's and /sun/shadow-analyze's).
+_SHADOW_POLYGON_CACHE_MAX_ENTRIES = 8  # == 2 * MAX_SUN_SLICES (defined below)
 _shadow_polygon_cache: dict[tuple[int, float, float], tuple[list, object]] = {}
 
 

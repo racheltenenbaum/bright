@@ -953,3 +953,35 @@ def test_buildings_near_handles_none_result(client):
         response = client.get("/sun/buildings-near", params={"lat": 48.19, "lng": 16.36})
     assert response.status_code == 200
     assert response.json()["buildings"] == []
+
+
+def test_fetch_buildings_memory_cache_evicts_oldest_beyond_cap():
+    sa_module._overpass_cache.clear()
+    with patch("src.routers.shadow_analyze._region_for_bbox", return_value=None), \
+            patch("src.routers.shadow_analyze._sqlite_get", return_value=[]):
+        for i in range(sa_module._OVERPASS_CACHE_MAX_ENTRIES + 1):
+            _fetch_buildings_for_bbox(float(i), 0.0, float(i) + 0.01, 0.01)
+    assert len(sa_module._overpass_cache) == sa_module._OVERPASS_CACHE_MAX_ENTRIES
+    assert _bbox_key(0.0, 0.0, 0.01, 0.01) not in sa_module._overpass_cache
+    sa_module._overpass_cache.clear()
+
+
+def test_fetch_buildings_caps_cache_on_overpass_fetch_too():
+    sa_module._overpass_cache.clear()
+    with patch("src.routers.shadow_analyze._region_for_bbox", return_value=None), \
+            patch("src.routers.shadow_analyze._sqlite_get", return_value=None), \
+            patch("src.routers.shadow_analyze._sqlite_set"), \
+            patch("src.routers.shadow_analyze._find_containing_cached_bbox", return_value=None), \
+            patch("src.routers.shadow_analyze._query_overpass", return_value={"elements": []}):
+        for i in range(sa_module._OVERPASS_CACHE_MAX_ENTRIES + 1):
+            _fetch_buildings_for_bbox(float(i), 0.0, float(i) + 0.01, 0.01)
+    assert len(sa_module._overpass_cache) == sa_module._OVERPASS_CACHE_MAX_ENTRIES
+    sa_module._overpass_cache.clear()
+    sa_module._overpass_bbox_cache.clear()
+
+
+def test_building_caches_stay_small():
+    # See test_in_memory_caches_stay_small in test_routing.py.
+    assert sa_module._OVERPASS_CACHE_MAX_ENTRIES <= 5
+    assert sa_module._BBOX_CACHE_MAX_ENTRIES <= 5
+    assert sa_module._DB_BUILDINGS_CACHE_MAX_ENTRIES <= 5
