@@ -653,13 +653,20 @@ def test_compute_edge_weights_penalty_factor():
 
 # ── compute_edge_shading (dedup) ───────────────────────────────────────────────
 
-def test_compute_edge_shading_dedupes_shared_midpoints():
-    """4 directed edges share only 2 unique midpoints (bidirectional pairs) —
-    the expensive shading check must run once per unique point, not per edge."""
+def test_compute_edge_shading_dedupes_shared_sample_points():
+    """4 directed edges are 2 two-way streets — the expensive shading check
+    must run once per unique sample point, not again for the reverse
+    direction of the same street."""
     g = build_graph(_simple_osm())  # edges: 1-2, 2-1, 2-3, 3-2
+    one_way_points = sum(
+        len(routing_module.segment_sample_points(
+            g.nodes[u]["lat"], g.nodes[u]["lng"], g.nodes[v]["lat"], g.nodes[v]["lng"], g.edges[u, v]["distance_m"]))
+        for u, v in [(1, 2), (2, 3)]
+    )
     with patch("src.routing.is_point_shaded_by_index", return_value=False) as mock_shaded:
         compute_edge_shading(g, [], 45.0, 180.0)
-    assert mock_shaded.call_count == 2
+    assert one_way_points > 2  # these streets are long enough to be sampled more than once
+    assert mock_shaded.call_count == one_way_points
 
 
 def test_compute_edge_shading_nighttime_all_shaded():

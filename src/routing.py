@@ -540,6 +540,54 @@ def _shadow_polygons_and_index(buildings: list, sun_altitude: float, sun_azimuth
     return polygons, index
 
 
+# Shade is measured at points this far apart along every stretch of street,
+# by routing (per graph edge) and by /sun/shadow-analyze (per route segment)
+# alike, so the route chosen and the sun share reported for it agree. One
+# point per stretch (the old edge midpoint / ~25 route vertices) let a block
+# that is shaded except for a sunny gap in its middle count as fully sunny.
+SHADE_SAMPLE_SPACING_M = 10.0
+
+
+def segment_sample_points(
+    lat1: float, lng1: float, lat2: float, lng2: float, length_m: float | None = None,
+    spacing_m: float = SHADE_SAMPLE_SPACING_M,
+) -> list[tuple[float, float]]:
+    """Centres of equal pieces at most spacing_m long; a stretch shorter than
+    spacing_m is just its midpoint."""
+    if length_m is None:
+        length_m = _haversine_m(lat1, lng1, lat2, lng2)
+    n = max(1, math.ceil(length_m / spacing_m))
+    return [
+        (lat1 + (lat2 - lat1) * (k + 0.5) / n, lng1 + (lng2 - lng1) * (k + 0.5) / n)
+        for k in range(n)
+    ]
+
+
+def _shade_fraction(points, polygons, index, sun_altitude, point_cache, shaded_fn) -> float:
+    """Share of points in shade. point_cache (rounded point -> bool) lets the
+    two directions of a two-way street share their checks."""
+    hits = 0
+    for lat, lng in points:
+        key = (round(lat, 7), round(lng, 7))
+        if key not in point_cache:
+            point_cache[key] = shaded_fn(lat, lng, polygons, index, sun_altitude)
+        hits += point_cache[key]
+    return hits / len(points)
+
+
+def _set_edge_shade(graph: nx.DiGraph, u, v, data: dict, polygons, index, sun_altitude, point_cache) -> None:
+    a, b = graph.nodes[u], graph.nodes[v]
+    points = segment_sample_points(a["lat"], a["lng"], b["lat"], b["lng"], data["distance_m"])
+    frac = _shade_fraction(points, polygons, index, sun_altitude, point_cache, is_point_shaded_by_index)
+    data["shade_frac"] = frac
+    data["shaded"] = frac >= 0.5
+
+
+def _set_edge_dark(data: dict) -> None:
+    data["shade_frac"] = 1.0
+    data["shaded"] = True
+
+
 def compute_edge_shading(
     graph: nx.DiGraph,
     buildings: list,
@@ -552,7 +600,7 @@ def compute_edge_shading(
     """
     if sun_altitude <= 0:
         for _, _, data in graph.edges(data=True):
-            data["shaded"] = True
+            _set_edge_dark(data)
         return
 
     precompute_start = time.perf_counter()
@@ -564,28 +612,25 @@ def compute_edge_shading(
     lookup_start = time.perf_counter()
     shaded_cache: dict[tuple[float, float], bool] = {}
     edge_count = 0
-    for _, _, data in graph.edges(data=True):
+    for u, v, data in graph.edges(data=True):
         edge_count += 1
-        key = (data["mid_lat"], data["mid_lng"])
-        if key not in shaded_cache:
-            shaded_cache[key] = is_point_shaded_by_index(
-                key[0], key[1], shadow_polygons, shadow_index, sun_altitude
-            )
-        data["shaded"] = shaded_cache[key]
+        _set_edge_shade(graph, u, v, data, shadow_polygons, shadow_index, sun_altitude, shaded_cache)
     lookup_s = time.perf_counter() - lookup_start
 
     logger.info(
         "compute_edge_shading timing buildings=%d shadow_polygon_cache_hit=%s "
-        "shadow_polygon_precompute=%.3fs edge_lookup=%.3fs (%d edges, %d unique midpoints)",
+        "shadow_polygon_precompute=%.3fs edge_lookup=%.3fs (%d edges, %d unique sample points)",
         len(buildings), cache_hit, precompute_s, lookup_s, edge_count, len(shaded_cache),
     )
 
 
 def apply_preference_weights(graph: nx.DiGraph, preference: str, penalty: float) -> None:
+    """Each metre in the unwanted condition costs `penalty` metres, so an edge
+    that is 80% shaded is penalised for that 80%, not all-or-nothing."""
     for _, _, data in graph.edges(data=True):
-        wants_sunny = preference == "sun"
-        unwanted = data["shaded"] if wants_sunny else not data["shaded"]
-        data["weight"] = data["distance_m"] * (penalty if unwanted else 1.0)
+        shade = data.get("shade_frac", 1.0 if data["shaded"] else 0.0)
+        unwanted = shade if preference == "sun" else 1.0 - shade
+        data["weight"] = data["distance_m"] * (1.0 + (penalty - 1.0) * unwanted)
 
 
 def compute_edge_weights(
@@ -668,27 +713,24 @@ def compute_edge_weights_timed(
             data["weight"] = data["distance_m"]
         return
 
-    by_slice: dict[int, list[dict]] = {}
-    for u, _, data in graph.edges(data=True):
+    by_slice: dict[int, list[tuple]] = {}
+    for u, v, data in graph.edges(data=True):
         # Edges unreachable from the start are never on the route; any slice works.
-        by_slice.setdefault(plan.index(walked.get(u, 0.0)), []).append(data)
+        by_slice.setdefault(plan.index(walked.get(u, 0.0)), []).append((u, v, data))
 
     slice_timings = []
     for k, edges in by_slice.items():
         alt, az = suns[k]
         if alt <= 0:
-            for data in edges:
-                data["shaded"] = True
+            for _, _, data in edges:
+                _set_edge_dark(data)
             continue
         precompute_start = time.perf_counter()
         polygons, index = _shadow_polygons_and_index(buildings, alt, az)
         lookup_start = time.perf_counter()
         shaded_cache: dict[tuple[float, float], bool] = {}
-        for data in edges:
-            key = (data["mid_lat"], data["mid_lng"])
-            if key not in shaded_cache:
-                shaded_cache[key] = is_point_shaded_by_index(key[0], key[1], polygons, index, alt)
-            data["shaded"] = shaded_cache[key]
+        for u, v, data in edges:
+            _set_edge_shade(graph, u, v, data, polygons, index, alt, shaded_cache)
         slice_timings.append(
             f"{k}:alt={alt:.0f} edges={len(edges)} precompute={lookup_start - precompute_start:.3f}s "
             f"lookup={time.perf_counter() - lookup_start:.3f}s"

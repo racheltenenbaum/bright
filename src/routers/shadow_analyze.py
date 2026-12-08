@@ -17,7 +17,7 @@ from src.database import SessionLocal
 from src.limiter import limiter, RATE_LIMIT_SHADOW
 from src.models import OsmBuilding, User
 from src.regions import REGION_BOUNDS, region_for_bbox as _region_for_bbox
-from src.routing import WALKING_SPEED_MPS, _haversine_m, plan_sun_slices
+from src.routing import WALKING_SPEED_MPS, _haversine_m, _shade_fraction, plan_sun_slices, segment_sample_points
 from src.shadow import (
     build_shadow_polygon_index,
     extract_buildings_from_overpass,
@@ -208,6 +208,9 @@ class SegmentResult(BaseModel):
     index: int
     shaded: bool
     sunny_side: str | None = None  # "left", "right", "both", "neither"
+    # Share (0-1) of the stretch from this point to the next that is in
+    # shade, sampled every SHADE_SAMPLE_SPACING_M; `shaded` is fraction >= 0.5.
+    shaded_fraction: float | None = None
 
 
 class ShadowAnalyzeRequest(BaseModel):
@@ -405,42 +408,42 @@ def shadow_analyze(
     shadow_available = buildings_result is not None
     buildings = buildings_result if buildings_result is not None else []
 
-    samples = _sample_coords(body.coordinates, target=25)
-
-    # Precomputed once per time slice for all 25 samples rather than
-    # rescanning every building per point (is_point_shaded) — that linear
-    # scan against a few thousand buildings was the dominant cost of this
-    # endpoint, sometimes 5s+ on its own. Matches the indexed approach
-    # routing's compute_edge_shading already uses, including ignoring
-    # per-point elevation (point_elevation=0.0) for the same reason.
+    # Every stretch between consecutive points is sampled every
+    # SHADE_SAMPLE_SPACING_M, the same measure /sun/optimized-route used to
+    # pick the path, against shadows for the time the walker reaches its
+    # middle. Polygons + index are built once per time slice: a linear scan
+    # of every building per point (is_point_shaded) used to dominate this
+    # endpoint's cost. Per-point elevation is ignored, as in routing.
     shadows_by_slice: dict[int, tuple] = {}
+    point_cache_by_slice: dict[int, dict] = {}
 
-    shaded_map: dict[int, bool] = {}
-    side_map: dict[int, str | None] = {}
-    for idx, lat, lng in samples:
-        k = plan.index(walked[idx])
+    segments: list[SegmentResult] = []
+    for i in range(n - 1):
+        lat1, lng1 = body.coordinates[i][0], body.coordinates[i][1]
+        lat2, lng2 = body.coordinates[i + 1][0], body.coordinates[i + 1][1]
+        seg_m = walked[i + 1] - walked[i]
+        k = plan.index(walked[i] + seg_m / 2)
         alt, az = suns[k]
         if alt <= 0:
-            shaded_map[idx] = True
-            side_map[idx] = None
+            segments.append(SegmentResult(index=i, shaded=True, shaded_fraction=1.0))
             continue
         if k not in shadows_by_slice:
             polygons = precompute_shadow_polygons(buildings, alt, az)
             shadows_by_slice[k] = (polygons, build_shadow_polygon_index(polygons))
+            point_cache_by_slice[k] = {}
         shadow_polygons, shadow_index = shadows_by_slice[k]
-        shaded_map[idx] = is_point_shaded_by_index(lat, lng, shadow_polygons, shadow_index, alt)
-        next_idx = min(idx + 1, n - 1)
-        lat2, lng2 = body.coordinates[next_idx][0], body.coordinates[next_idx][1]
-        side_map[idx] = which_side_sunny(lat, lng, lat2, lng2, shadow_polygons, shadow_index, alt)
-
-    segments = [
-        SegmentResult(
-            index=i,
-            shaded=shaded_map[i] if i in shaded_map else _nearest_shaded(shaded_map, i, body.coordinates),
-            sunny_side=side_map[i] if i in side_map else _nearest_sunny_side(side_map, i, body.coordinates),
+        frac = _shade_fraction(
+            segment_sample_points(lat1, lng1, lat2, lng2, seg_m),
+            shadow_polygons, shadow_index, alt, point_cache_by_slice[k], is_point_shaded_by_index,
         )
-        for i in range(n)
-    ]
+        segments.append(SegmentResult(
+            index=i,
+            shaded=frac >= 0.5,
+            shaded_fraction=round(frac, 3),
+            sunny_side=which_side_sunny(lat1, lng1, lat2, lng2, shadow_polygons, shadow_index, alt),
+        ))
+    # The last point starts no stretch; it shows like the one leading to it.
+    segments.append(segments[-1].model_copy(update={"index": n - 1}))
 
     return ShadowAnalyzeResponse(
         sun_altitude=sun_altitude,
