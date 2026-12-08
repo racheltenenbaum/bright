@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import pytest
 from unittest.mock import patch, MagicMock
 import networkx as nx
@@ -727,6 +730,46 @@ def test_shadow_polygons_and_index_different_buildings_object_misses_cache():
 
     assert mock_precompute.call_count == 2
     routing_module._shadow_polygon_cache.clear()
+
+
+def test_shadow_polygons_and_index_ignores_stale_entry_after_id_reuse():
+    """CPython reuses a freed object's id() for new objects. A cache keyed on
+    id(buildings) alone then hands one request another area's shadows — seen
+    in production as a "sun" route less sunny than the shortest path, whose
+    result depended on which route had been planned just before. Simulated
+    here by making id() return the same value for two different lists."""
+    routing_module._shadow_polygon_cache.clear()
+    buildings_a = [{"footprint": [[40.0005, -74.0001], [40.0005, -74.0000], [40.0006, -74.0000]], "height": 20.0}]
+    buildings_b = [{"footprint": [[41.0005, -73.0001], [41.0005, -73.0000], [41.0006, -73.0000]], "height": 60.0}]
+
+    with patch.object(routing_module, "id", lambda _obj: 12345, create=True), patch(
+        "src.routing.precompute_shadow_polygons", wraps=routing_module.precompute_shadow_polygons
+    ) as mock_precompute:
+        polygons_a, _ = routing_module._shadow_polygons_and_index(buildings_a, 45.0, 180.0)
+        polygons_b, _ = routing_module._shadow_polygons_and_index(buildings_b, 45.0, 180.0)
+
+    assert mock_precompute.call_count == 2
+    assert polygons_b is not polygons_a
+    assert polygons_b == routing_module.precompute_shadow_polygons(buildings_b, 45.0, 180.0)
+    routing_module._shadow_polygon_cache.clear()
+
+
+def test_shadow_polygon_cache_keeps_buildings_alive_so_ids_cannot_be_reused():
+    """While an entry is cached its buildings list must stay referenced, so
+    no other list can be allocated at the same id and alias the entry."""
+    routing_module._shadow_polygon_cache.clear()
+    class _Buildings(list):  # plain lists can't be weak-referenced
+        pass
+
+    buildings = _Buildings([{"footprint": [[40.0005, -74.0001], [40.0005, -74.0000], [40.0006, -74.0000]], "height": 20.0}])
+    routing_module._shadow_polygons_and_index(buildings, 45.0, 180.0)
+    ref = weakref.ref(buildings)
+    del buildings
+    gc.collect()
+    assert ref() is not None
+    routing_module._shadow_polygon_cache.clear()
+    gc.collect()
+    assert ref() is None
 
 
 def test_shadow_polygons_and_index_different_sun_bucket_misses_cache():

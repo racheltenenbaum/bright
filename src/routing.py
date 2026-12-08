@@ -507,7 +507,11 @@ _SUN_ANGLE_BUCKET_DEG = 1.0
 # One route search needs at most MAX_SUN_SLICES entries for each of its two
 # building lists (/sun/optimized-route's and /sun/shadow-analyze's).
 _SHADOW_POLYGON_CACHE_MAX_ENTRIES = 8  # == 2 * MAX_SUN_SLICES (defined below)
-_shadow_polygon_cache: dict[tuple[int, float, float], tuple[list, object]] = {}
+# Values hold the buildings list itself: id() is only unique while the object
+# is alive, and CPython reuses a freed list's id for new ones. Keeping the
+# list referenced stops that while cached, and the identity check on lookup
+# makes a stale entry a miss rather than another area's shadows.
+_shadow_polygon_cache: dict[tuple[int, float, float], tuple[list, object, list]] = {}
 
 
 def _bucket_sun_angle(degrees: float) -> float:
@@ -517,12 +521,13 @@ def _bucket_sun_angle(degrees: float) -> float:
 def _shadow_polygons_and_index(buildings: list, sun_altitude: float, sun_azimuth: float) -> tuple[list, object]:
     key = (id(buildings), _bucket_sun_angle(sun_altitude), _bucket_sun_angle(sun_azimuth))
     cached = _shadow_polygon_cache.get(key)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[2] is buildings:
+        return cached[0], cached[1]
 
     polygons = precompute_shadow_polygons(buildings, sun_altitude, sun_azimuth)
     index = build_shadow_polygon_index(polygons)
-    _shadow_polygon_cache[key] = (polygons, index)
+    _shadow_polygon_cache.pop(key, None)
+    _shadow_polygon_cache[key] = (polygons, index, buildings)
     if len(_shadow_polygon_cache) > _SHADOW_POLYGON_CACHE_MAX_ENTRIES:
         del _shadow_polygon_cache[next(iter(_shadow_polygon_cache))]
     return polygons, index
@@ -545,7 +550,7 @@ def compute_edge_shading(
 
     precompute_start = time.perf_counter()
     cache_key = (id(buildings), _bucket_sun_angle(sun_altitude), _bucket_sun_angle(sun_azimuth))
-    cache_hit = cache_key in _shadow_polygon_cache
+    cache_hit = _shadow_polygon_cache.get(cache_key, (None, None, None))[2] is buildings
     shadow_polygons, shadow_index = _shadow_polygons_and_index(buildings, sun_altitude, sun_azimuth)
     precompute_s = time.perf_counter() - precompute_start
 
