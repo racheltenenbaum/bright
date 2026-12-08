@@ -11,6 +11,7 @@ from src.shadow import (
     is_point_shaded,
     is_point_shaded_by_polygons,
     is_point_shaded_by_index,
+    shaded_points_by_index,
     build_shadow_polygon_index,
     precompute_shadow_polygons,
     which_side_sunny,
@@ -458,3 +459,27 @@ def test_precompute_shadow_polygons_handles_3d_footprints():
     got = precompute_shadow_polygons([{"footprint": fp, "height": 10.0}], 45.0, 180.0)
     expected = cast_shadow_polygon(fp, 10.0, 45.0, 180.0)
     assert got[0].normalize().equals_exact(expected.normalize(), 1e-9)
+
+
+# ── shaded_points_by_index (batched) ──────────────────────────────────────────
+
+def test_shaded_points_by_index_matches_one_point_at_a_time():
+    """Routing checks points in one batch; /sun/shadow-analyze checks them one
+    at a time. Both must give identical answers or the route bright picks and
+    the sun share it reports for it disagree."""
+    buildings = [{"footprint": [[51.0 + i * 0.001, 0.0], [51.0 + i * 0.001, 0.0005],
+                                [51.0005 + i * 0.001, 0.0005], [51.0005 + i * 0.001, 0.0]],
+                  "height": 15.0 + i} for i in range(5)]
+    polygons = precompute_shadow_polygons(buildings, 20.0, 180.0)
+    index = build_shadow_polygon_index(polygons)
+    points = [(50.998 + k * 0.00007, 0.0002 + (k % 7) * 0.0001) for k in range(120)]
+    expected = [is_point_shaded_by_index(lat, lng, polygons, index, 20.0) for lat, lng in points]
+    assert any(expected) and not all(expected)
+    assert shaded_points_by_index(points, polygons, index, 20.0) == expected
+
+
+def test_shaded_points_by_index_night_and_no_buildings():
+    pts = [(51.0, 0.0), (51.1, 0.1)]
+    assert shaded_points_by_index(pts, [], None, -3.0) == [True, True]
+    assert shaded_points_by_index(pts, [], None, 30.0) == [False, False]
+    assert shaded_points_by_index([], [], None, 30.0) == []

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.shade_mock import patch_points_shaded
 from src.routing import SHADE_SAMPLE_SPACING_M, build_graph, compute_edge_shading, segment_sample_points
 
 DIRECT_LNG = -74.000
@@ -69,7 +70,7 @@ def test_sampling_measures_the_length_itself_when_not_given():
 
 def test_edge_shade_fraction_counts_the_whole_edge_not_its_midpoint():
     g = build_graph(_osm())
-    with patch("src.routing.is_point_shaded_by_index", side_effect=mostly_shaded_but_sunny_midpoint), \
+    with patch_points_shaded(side_effect=mostly_shaded_but_sunny_midpoint), \
          patch("src.routing._shadow_polygons_and_index", return_value=([], None)):
         compute_edge_shading(g, [], 45.0, 180.0)
     edge = g.edges[1, 2]
@@ -84,7 +85,7 @@ def _route(client, auth_headers, preference, shaded_fn):
         patch("src.routers.routing.get_sun_position", return_value=(45.0, 180.0)),
         patch("src.routing.fetch_osm_road_network", return_value=_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
-        patch("src.routing.is_point_shaded_by_index", side_effect=shaded_fn),
+        patch_points_shaded(side_effect=shaded_fn),
     ):
         resp = client.post("/sun/optimized-route", json={
             "start": [40.0000, DIRECT_LNG], "end": [40.0030, DIRECT_LNG],

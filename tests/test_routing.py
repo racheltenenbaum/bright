@@ -7,6 +7,7 @@ from unittest.mock import patch, MagicMock
 import networkx as nx
 
 import src.routing as routing_module
+from tests.shade_mock import patch_points_shaded
 from src.routing import (
     _haversine_m,
     _path_length_m,
@@ -619,7 +620,7 @@ def test_compute_edge_weights_sun_prefers_sunny():
     # First edge midpoint lat ~40.0005 (shaded), second ~40.0015 (sunny)
     def fake_shaded(lat, lng, polygons, index, sun_alt):
         return lat < 40.001
-    with patch("src.routing.is_point_shaded_by_index", side_effect=fake_shaded):
+    with patch_points_shaded(side_effect=fake_shaded):
         compute_edge_weights(g, [], 45.0, 180.0, "sun")
     # Shaded edge (1→2) should cost more than sunny edge (2→3)
     assert g.edges[1, 2]["weight"] > g.edges[2, 3]["weight"]
@@ -629,7 +630,7 @@ def test_compute_edge_weights_shade_prefers_shaded():
     g = build_graph(_simple_osm())
     def fake_shaded(lat, lng, polygons, index, sun_alt):
         return lat < 40.001
-    with patch("src.routing.is_point_shaded_by_index", side_effect=fake_shaded):
+    with patch_points_shaded(side_effect=fake_shaded):
         compute_edge_weights(g, [], 45.0, 180.0, "shade")
     # Sunny edge (2→3) should cost more than shaded edge (1→2)
     assert g.edges[2, 3]["weight"] > g.edges[1, 2]["weight"]
@@ -646,7 +647,7 @@ def test_compute_edge_weights_penalty_factor():
     g = build_graph(_simple_osm())
     dist_12 = g.edges[1, 2]["distance_m"]
     # All edges shaded, sun preference → all penalized × SUN_PENALTY
-    with patch("src.routing.is_point_shaded_by_index", return_value=True):
+    with patch_points_shaded(return_value=True):
         compute_edge_weights(g, [], 45.0, 180.0, "sun")
     assert g.edges[1, 2]["weight"] == pytest.approx(dist_12 * routing_module.SUN_PENALTY)
 
@@ -663,10 +664,11 @@ def test_compute_edge_shading_dedupes_shared_sample_points():
             g.nodes[u]["lat"], g.nodes[u]["lng"], g.nodes[v]["lat"], g.nodes[v]["lng"], g.edges[u, v]["distance_m"]))
         for u, v in [(1, 2), (2, 3)]
     )
-    with patch("src.routing.is_point_shaded_by_index", return_value=False) as mock_shaded:
+    with patch_points_shaded(return_value=False) as mock_shaded:
         compute_edge_shading(g, [], 45.0, 180.0)
     assert one_way_points > 2  # these streets are long enough to be sampled more than once
-    assert mock_shaded.call_count == one_way_points
+    assert mock_shaded.call_count == 1  # one batched check for the whole map
+    assert len(mock_shaded.call_args.args[0]) == one_way_points
 
 
 def test_compute_edge_shading_nighttime_all_shaded():
@@ -1550,7 +1552,7 @@ def test_optimized_route_sun_and_shade_produce_different_routes(client, auth_hea
         patch("src.routers.routing.get_sun_position", return_value=(45.0, 180.0)),
         patch("src.routing.fetch_osm_road_network", return_value=_SHADE_VS_SUN_OSM),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
-        patch("src.routing.is_point_shaded_by_index", side_effect=fake_shaded),
+        patch_points_shaded(side_effect=fake_shaded),
     ):
         sun_resp = client.post(
             "/sun/optimized-route",
@@ -1616,7 +1618,7 @@ def test_optimized_route_shade_takes_moderate_detour_for_real_shade(client, auth
         patch("src.routers.routing.get_sun_position", return_value=(45.0, 180.0)),
         patch("src.routing.fetch_osm_road_network", return_value=_MODERATE_SHADE_DETOUR_OSM),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
-        patch("src.routing.is_point_shaded_by_index", side_effect=fake_shaded),
+        patch_points_shaded(side_effect=fake_shaded),
     ):
         resp = client.post(
             "/sun/optimized-route",
@@ -1972,7 +1974,7 @@ def test_optimized_route_higher_max_detour_widens_search_for_shade(client, auth_
         patch("src.routers.routing.get_sun_position", return_value=(45.0, 180.0)),
         patch("src.routing.fetch_osm_road_network", side_effect=fake_fetch),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
-        patch("src.routing.is_point_shaded_by_index", side_effect=fake_shaded),
+        patch_points_shaded(side_effect=fake_shaded),
     ):
         assert client.patch("/users/me", json={"pref_max_detour": 10}, headers=auth_headers).status_code == 200
         low_resp = client.post("/sun/optimized-route", json=body, headers=auth_headers)

@@ -438,3 +438,23 @@ def _parse_height(tags: dict) -> float:
         except ValueError:
             pass
     return 10.0
+
+
+def shaded_points_by_index(
+    points: list[tuple[float, float]],
+    shadow_polygons: list[Polygon],
+    index: STRtree | None,
+    sun_altitude: float,
+) -> list[bool]:
+    """is_point_shaded_by_index for many (lat, lng) points in one spatial
+    query. Building a Point and querying the tree one by one was most of
+    routing's shading time once every street is sampled every 10 m."""
+    if sun_altitude <= 0:
+        return [True] * len(points)
+    if index is None or not points:
+        return [False] * len(points)
+    geoms = shapely.points(np.asarray(points, dtype=float))
+    inside, _ = index.query(geoms, predicate="within")
+    shaded = np.zeros(len(points), dtype=bool)
+    shaded[inside] = True
+    return shaded.tolist()

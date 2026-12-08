@@ -18,7 +18,7 @@ from src.regions import region_for_bbox
 from src.shadow import (
     is_point_shaded,
     is_point_shaded_by_polygons,
-    is_point_shaded_by_index,
+    shaded_points_by_index,
     build_shadow_polygon_index,
     precompute_shadow_polygons,
 )
@@ -575,12 +575,27 @@ def _shade_fraction(points, polygons, index, sun_altitude, point_cache, shaded_f
     return hits / len(points)
 
 
-def _set_edge_shade(graph: nx.DiGraph, u, v, data: dict, polygons, index, sun_altitude, point_cache) -> None:
-    a, b = graph.nodes[u], graph.nodes[v]
-    points = segment_sample_points(a["lat"], a["lng"], b["lat"], b["lng"], data["distance_m"])
-    frac = _shade_fraction(points, polygons, index, sun_altitude, point_cache, is_point_shaded_by_index)
-    data["shade_frac"] = frac
-    data["shaded"] = frac >= 0.5
+def _shade_edges(graph: nx.DiGraph, edges, polygons, index, sun_altitude) -> int:
+    """Set shade_frac/shaded on every (u, v, data) in edges, checking all
+    their sample points in one batched query. The two directions of a
+    two-way street share their points, so a street is sampled once.
+    Returns how many points were checked."""
+    points: list[tuple[float, float]] = []
+    spans: dict[tuple, tuple[int, int]] = {}
+    for u, v, data in edges:
+        if (v, u) in spans:
+            continue
+        a, b = graph.nodes[u], graph.nodes[v]
+        pts = segment_sample_points(a["lat"], a["lng"], b["lat"], b["lng"], data["distance_m"])
+        spans[(u, v)] = (len(points), len(pts))
+        points.extend(pts)
+    flags = shaded_points_by_index(points, polygons, index, sun_altitude)
+    for u, v, data in edges:
+        start, count = spans.get((u, v)) or spans[(v, u)]
+        frac = sum(flags[start:start + count]) / count
+        data["shade_frac"] = frac
+        data["shaded"] = frac >= 0.5
+    return len(points)
 
 
 def _set_edge_dark(data: dict) -> None:
@@ -610,17 +625,15 @@ def compute_edge_shading(
     precompute_s = time.perf_counter() - precompute_start
 
     lookup_start = time.perf_counter()
-    shaded_cache: dict[tuple[float, float], bool] = {}
-    edge_count = 0
-    for u, v, data in graph.edges(data=True):
-        edge_count += 1
-        _set_edge_shade(graph, u, v, data, shadow_polygons, shadow_index, sun_altitude, shaded_cache)
+    edges = list(graph.edges(data=True))
+    edge_count = len(edges)
+    point_count = _shade_edges(graph, edges, shadow_polygons, shadow_index, sun_altitude)
     lookup_s = time.perf_counter() - lookup_start
 
     logger.info(
         "compute_edge_shading timing buildings=%d shadow_polygon_cache_hit=%s "
         "shadow_polygon_precompute=%.3fs edge_lookup=%.3fs (%d edges, %d unique sample points)",
-        len(buildings), cache_hit, precompute_s, lookup_s, edge_count, len(shaded_cache),
+        len(buildings), cache_hit, precompute_s, lookup_s, edge_count, point_count,
     )
 
 
@@ -728,9 +741,7 @@ def compute_edge_weights_timed(
         precompute_start = time.perf_counter()
         polygons, index = _shadow_polygons_and_index(buildings, alt, az)
         lookup_start = time.perf_counter()
-        shaded_cache: dict[tuple[float, float], bool] = {}
-        for u, v, data in edges:
-            _set_edge_shade(graph, u, v, data, polygons, index, alt, shaded_cache)
+        _shade_edges(graph, edges, polygons, index, alt)
         slice_timings.append(
             f"{k}:alt={alt:.0f} edges={len(edges)} precompute={lookup_start - precompute_start:.3f}s "
             f"lookup={time.perf_counter() - lookup_start:.3f}s"

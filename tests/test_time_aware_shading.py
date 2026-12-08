@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.shade_mock import patch_points_shaded
 from src.routing import (
     MAX_SUN_SLICES,
     ROUTE_LENGTH_SLACK,
@@ -104,7 +105,7 @@ def test_timed_weights_shade_far_edges_by_later_sun():
     g = build_graph(_line_osm(2000))
     with (
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index",
+        patch_points_shaded(
               side_effect=lambda lat, lng, polys, idx, alt: polys[1] == 270.0),
     ):
         compute_edge_weights_timed(g, [], _sun_at_offset, "sun", 1, _last(g))
@@ -120,7 +121,7 @@ def test_timed_weights_treat_slices_after_sunset_as_shaded():
     g = build_graph(_line_osm(2000))
     with (
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index", return_value=False),
+        patch_points_shaded(return_value=False),
     ):
         compute_edge_weights_timed(
             g, [], lambda off: (5.0, 260.0) if off < timedelta(minutes=10) else (-1.0, 265.0),
@@ -141,7 +142,7 @@ def test_timed_weights_all_below_horizon_is_plain_distance():
 def test_timed_weights_single_slice_matches_untimed():
     g1 = build_graph(_line_osm(1000))
     g2 = build_graph(_line_osm(1000))
-    with patch("src.routing.is_point_shaded_by_index", side_effect=lambda lat, *a: lat > 40.004):
+    with patch_points_shaded(side_effect=lambda lat, *a: lat > 40.004):
         compute_edge_weights(g1, [], 45.0, 180.0, "shade")
         compute_edge_weights_timed(g2, [], lambda off: (45.0, 180.0), "shade", 1, _last(g2))
     for u, v, d in g1.edges(data=True):
@@ -159,7 +160,7 @@ def test_timed_weights_unreachable_edges_use_first_slice():
     g = build_graph(osm)
     with (
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index",
+        patch_points_shaded(
               side_effect=lambda lat, lng, polys, idx, alt: polys[1] == 270.0),
     ):
         compute_edge_weights_timed(g, [], _sun_at_offset, "sun", 1, 9)
@@ -176,7 +177,7 @@ def test_timed_weights_unreachable_end_uses_one_slice():
     g = build_graph(osm)
     with (
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index",
+        patch_points_shaded(
               side_effect=lambda lat, lng, polys, idx, alt: polys[1] == 270.0),
     ):
         compute_edge_weights_timed(g, [], _sun_at_offset, "sun", 1, 91)
@@ -237,7 +238,7 @@ def test_optimized_route_uses_sun_at_arrival_time(client, auth_headers, preferen
         patch("src.routing.fetch_osm_road_network", return_value=_branch_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index", side_effect=_shaded_by_sun_side),
+        patch_points_shaded(side_effect=_shaded_by_sun_side),
     ):
         resp = client.post(
             "/sun/optimized-route",
@@ -260,7 +261,7 @@ def test_optimized_route_reports_departure_sun(client, auth_headers):
         patch("src.routing.fetch_osm_road_network", return_value=_branch_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index", return_value=False),
+        patch_points_shaded(return_value=False),
     ):
         resp = client.post(
             "/sun/optimized-route",
@@ -331,7 +332,7 @@ def test_optimized_route_walking_speed_changes_slices(client, auth_headers):
         patch("src.routing.fetch_osm_road_network", return_value=_branch_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index", side_effect=_shaded_by_sun_side),
+        patch_points_shaded(side_effect=_shaded_by_sun_side),
     ):
         resp = client.post(
             "/sun/optimized-route",
@@ -418,7 +419,7 @@ def test_optimized_route_fetches_buildings_when_sun_rises_mid_walk(client, auth_
         patch("src.routing.fetch_osm_road_network", return_value=_branch_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[building]),
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons) as shadows,
-        patch("src.routing.is_point_shaded_by_index", return_value=False),
+        patch_points_shaded(return_value=False),
     ):
         resp = client.post(
             "/sun/optimized-route",
@@ -482,7 +483,7 @@ def _route_with_usual_pace(client, auth_headers, db, test_user, usual, sent=None
         patch("src.routing.fetch_osm_road_network", return_value=_branch_osm()),
         patch("src.routers.routing._fetch_buildings_for_bbox", return_value=[]),
         patch("src.routing._shadow_polygons_and_index", side_effect=_fake_polygons),
-        patch("src.routing.is_point_shaded_by_index", side_effect=_shaded_by_sun_side),
+        patch_points_shaded(side_effect=_shaded_by_sun_side),
     ):
         resp = client.post("/sun/optimized-route", json=body, headers=auth_headers)
     assert resp.status_code == 200
