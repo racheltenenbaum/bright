@@ -236,8 +236,15 @@ def _query_overpass(url: str, query: str, timeout: int | tuple[int, int]) -> dic
     except Exception as exc:
         logger.warning("Overpass building request to %s failed: %r", url, exc)
         return None
-    if resp.status_code == 200 and resp.json().get("elements") is not None:
-        return resp.json()
+    if resp.status_code == 200:
+        # Overloaded mirrors answer 200 with an HTML error page; that is a
+        # failed mirror (try the others), not a reason to crash the request.
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and data.get("elements") is not None:
+            return data
     logger.warning(
         "Overpass building request to %s returned status %s: %s",
         url, resp.status_code, resp.text[:300],

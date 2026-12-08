@@ -1,5 +1,7 @@
 import json
 import sqlite3
+
+import requests
 from unittest.mock import patch, MagicMock, call
 
 import src.routers.shadow_analyze as sa_module
@@ -194,6 +196,43 @@ def test_fetch_buildings_api_exception():
         with patch("requests.post", side_effect=Exception("network error")):
             result = _fetch_buildings_for_bbox(13.0, 23.0, 13.5, 23.5)
     assert result is None  # All API calls failed — return None, not []
+    _clear_cache(key)
+
+
+def _html_error_page_resp():
+    """What an overloaded Overpass mirror really sends: HTTP 200 with an
+    HTML error page, so .json() raises."""
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.text = "<html><body>runtime error: open64: 0 Success</body></html>"
+    resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", resp.text, 0)
+    return resp
+
+
+def test_fetch_buildings_html_error_page_counts_as_failure_not_crash():
+    key = _bbox_key(17.0, 27.0, 17.5, 27.5)
+    _clear_cache(key)
+    with patch("src.routers.shadow_analyze._sqlite_get", return_value=None):
+        with patch("requests.post", return_value=_html_error_page_resp()):
+            result = _fetch_buildings_for_bbox(17.0, 27.0, 17.5, 27.5)
+    assert result is None
+    _clear_cache(key)
+
+
+def test_fetch_buildings_html_error_page_from_one_mirror_uses_another():
+    key = _bbox_key(16.0, 26.0, 16.5, 26.5)
+    _clear_cache(key)
+    good = MagicMock()
+    good.status_code = 200
+    good.json.return_value = {"elements": []}
+
+    def by_url(url, **_kwargs):
+        return _html_error_page_resp() if url == sa_module.OVERPASS_URLS[0] else good
+
+    with patch("src.routers.shadow_analyze._sqlite_get", return_value=None):
+        with patch("requests.post", side_effect=by_url):
+            result = _fetch_buildings_for_bbox(16.0, 26.0, 16.5, 26.5)
+    assert result == []
     _clear_cache(key)
 
 

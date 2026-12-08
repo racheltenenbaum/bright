@@ -2,6 +2,7 @@ import gc
 import weakref
 
 import pytest
+import requests
 from unittest.mock import patch, MagicMock
 import networkx as nx
 
@@ -2336,3 +2337,12 @@ def test_in_memory_caches_stay_small():
     assert routing_module._ROAD_CACHE_MAX_ENTRIES <= 5
     assert routing_module._DB_ROADS_CACHE_MAX_ENTRIES <= 5
     assert routing_module._SHADOW_POLYGON_CACHE_MAX_ENTRIES == 2 * routing_module.MAX_SUN_SLICES
+
+
+def test_query_overpass_roads_html_error_page_returns_none_not_crash():
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.text = "<html><body>runtime error</body></html>"
+    resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", resp.text, 0)
+    with patch("requests.post", return_value=resp):
+        assert routing_module._query_overpass_roads("https://mirror.example/api", "q", 5) is None
