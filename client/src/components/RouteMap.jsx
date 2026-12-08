@@ -26,7 +26,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { Share } from "@capacitor/share";
 import { spotIcon, SPOT_ICONS } from "../pages/MySpotsPage";
-import { addressFromGeocodeResult } from "../utils/address";
+import { addressFromGeocodeResult, fieldLabelForPlace } from "../utils/address";
 import { isCovered } from "../utils/coverage";
 import { track } from "../analytics";
 import { watchPosition } from "../utils/geolocation";
@@ -1740,7 +1740,8 @@ export default function RouteMap({ regions }) {
 
   function pickRecent(type, recent) {
     setRecents(addRecentSearch(user?.id, recent));
-    setEndpoint(type, { lat: recent.lat, lng: recent.lng }, recent.address || recent.name);
+    setEndpoint(type, { lat: recent.lat, lng: recent.lng },
+      fieldLabelForPlace({ name: recent.name, formatted_address: recent.address }));
   }
 
   function typeInField(type, text) {
@@ -1785,11 +1786,12 @@ export default function RouteMap({ regions }) {
     };
     const address = place.formatted_address || place.name || "";
     setRecents(addRecentSearch(user?.id, { name: place.name || address, address, ...coords }));
+    const label = fieldLabelForPlace(place);
 
     setPlacesSunAltitude(computeSunAltitude(coords.lat, coords.lng));
     if (type === "start") {
       setStart(coords);
-      setStartAddress(address);
+      setStartAddress(label);
       setStartIsMine(false);
       clearPolylines(polylinesRef);
       clearSideGlow(sideGlowRef);
@@ -1799,7 +1801,7 @@ export default function RouteMap({ regions }) {
       checkCoverage(coords, endRef.current);
     } else {
       setEnd(coords);
-      setEndAddress(address);
+      setEndAddress(label);
       setEndIsMine(false);
       clearPolylines(polylinesRef);
       clearSideGlow(sideGlowRef);

@@ -22,3 +22,15 @@ export function addressFromGeocodeResult(result) {
     null
   );
 }
+
+// Text for a start/destination field after picking an autocomplete
+// suggestion. A named place (park, café, station) shows its name — for
+// many of them Google's formatted_address has no street at all ("Bryant
+// Park" -> "New York, NY 10018, USA"). A typed street address keeps the
+// full address: there Google's name is just the address's own first part.
+export function fieldLabelForPlace(place) {
+  const name = place?.name || "";
+  const address = place?.formatted_address || "";
+  if (name && !address.startsWith(name)) return name;
+  return address || name;
+}
