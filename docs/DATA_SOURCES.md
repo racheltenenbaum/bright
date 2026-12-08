@@ -231,6 +231,39 @@ entirely (not imported there).
 **Size on staging:** `osm_buildings` +~835MB (data+index), `osm_roads`
 +~490MB — about 1.3GB of table data for Berlin.
 
+## London
+
+**Buildings** — footprints from OSM (Geofabrik `greater-london-latest.osm.pbf`,
+downloaded **2026-12-08**, 125MB; closed ways *and* multipolygon relations,
+one row per outer ring), heights from the Environment Agency's 2022 LIDAR
+Composite 1m rasters (`scripts/import_london_buildings.py`). OSM alone was
+not usable: of ~1.2M buildings almost none have `height` and only ~21% have
+`building:levels`. Licence **OGL v3** — attribution "Contains Environment
+Agency information © Environment Agency and/or database right", credited on
+the About page.
+
+- Height = 90th percentile of the last-return DSM inside the footprint −
+  median DTM inside it. Footprints projected with pyproj + the OSTN15 grid
+  (the default Helmert transform is ~2m off); the script refuses to run
+  without the grid.
+- Falls back to OSM tags (`_parse_height`) when fewer than 2 pixel centres
+  fall inside the footprint, the tile has no survey (404), or the scan shows
+  < 2m (built after 2022). `source` is `london_lidar` or `osm`.
+- Checked on tile TQ3080 (City/Westminster): 29,307 of 29,653 buildings got
+  a LiDAR height; 22 Bishopsgate measured 279m (tagged 278m); median
+  difference vs the 213 OSM `height` tags +1.7m. Tapered towers read lower
+  than their spire height (90th percentile), which is right for shadows.
+- Tiles: 5km zips from
+  `environment.data.gov.uk/tiles/collections/survey/<product>/2022/1/<ref>`,
+  ~65MB per product, deleted after use. Throttled with 403 after ~20 quick
+  requests; the script waits it out.
+
+**Roads** — OSM, same Geofabrik extract, `import_osm_roads.py --bbox
+51.28,-0.52,51.70,0.34`.
+
+**Trees** — not yet. Candidates: OSM tree rows (`import_tree_rows.py`), or
+the GLA's "Local Authority Maintained Trees" dataset (London Datastore).
+
 ## osm_roads precision fix (2026-09-08, all regions)
 
 `osm_roads`' coordinate columns (`from_lat`/`from_lng`/`to_lat`/`to_lng`,
