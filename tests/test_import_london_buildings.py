@@ -20,12 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.import_london_buildings import (
     LIDAR_SOURCE,
     MIN_LIDAR_HEIGHT_M,
+    NOT_FOUND_ATTEMPTS,
     OSM_SOURCE,
     choose_height,
     download_tile,
     group_by_tile,
     lidar_heights,
     parse_buildings,
+    redo_tiles,
     run_import,
     tile_ref,
     tile_url,
@@ -232,8 +234,19 @@ def test_download_tile_waits_out_throttling(tmp_path):
 
 
 def test_download_tile_returns_none_when_there_is_no_survey(tmp_path):
-    with patch("scripts.import_london_buildings.requests.get", return_value=_resp(404)):
+    with patch("scripts.import_london_buildings.requests.get", return_value=_resp(404)) as get, \
+         patch("scripts.import_london_buildings.time.sleep"):
         assert download_tile("lidar_composite_dtm", "TQ3080", tmp_path) is None
+    assert get.call_count == NOT_FOUND_ATTEMPTS
+
+
+def test_download_tile_retries_a_spurious_404(tmp_path):
+    # Seen on a full-London run: TQ3575 answered 404 once, then 200 minutes later.
+    with patch("scripts.import_london_buildings.requests.get",
+               side_effect=[_resp(404), _resp(200, _zip_bytes("TQ37se_DTM_1m.tif"))]), \
+         patch("scripts.import_london_buildings.time.sleep"):
+        path = download_tile("lidar_composite_dtm", "TQ3575", tmp_path)
+    assert path is not None
 
 
 def test_download_tile_gives_up_after_repeated_throttling(tmp_path):
@@ -309,3 +322,45 @@ def test_run_import_resumes_after_a_failed_tile_without_duplicates(tmp_path, db)
 
     assert db.query(OsmBuilding).count() == 2
     assert calls[2:] == [calls[1]]  # only the failed tile was fetched again
+
+
+def test_redo_tiles_replaces_fallback_heights_in_place(tmp_path, db):
+    from src.models import OsmBuilding
+
+    # First run: TQ2975's survey looked missing, so both buildings got OSM
+    # heights. A building elsewhere (TQ1065) must be left alone.
+    path = _write(tmp_path, (
+        _square_nodes(1, 51.5000, -0.1300)
+        + _square_nodes(11, 51.5001, -0.1300, size=0.00005)
+        + _square_nodes(21, 51.4000, -0.3000)
+        + _closed_way(100, 1, '<tag k="building" v="yes"/>')
+        + _closed_way(101, 11, '<tag k="building" v="yes"/>')
+        + _closed_way(102, 21, '<tag k="building" v="yes"/>')
+    ))
+    bbox = (51.3, -0.5, 51.7, 0.3)
+    with patch("scripts.import_london_buildings.tile_heights", return_value=None):
+        run_import(path, bbox, tmp_path, dry_run=False)
+    db.add(OsmBuilding(region="vienna", source="osm", min_lat=51.5, max_lat=51.5002,
+                       min_lng=-0.13, max_lng=-0.1298, footprint="[]", height=10.0))
+    db.commit()
+
+    refs = sorted(group_by_tile(_projected(path, bbox)))
+    central = next(r for r in refs if r.startswith("TQ2"))
+    with patch("scripts.import_london_buildings.tile_heights", return_value=[25.0, None]):
+        assert redo_tiles(path, bbox, [central], tmp_path) == 1
+
+    rows = {(b.region, round(b.min_lat, 4)): b for b in db.query(OsmBuilding).all()}
+    assert db.query(OsmBuilding).count() == 4
+    assert rows[("london", 51.5)].height == pytest.approx(25.0)
+    assert rows[("london", 51.5)].source == LIDAR_SOURCE
+    assert rows[("london", 51.5001)].source == OSM_SOURCE  # still no usable pixels
+    assert rows[("london", 51.4)].source == OSM_SOURCE     # other tile untouched
+    assert rows[("vienna", 51.5)].height == pytest.approx(10.0)
+
+
+def _projected(path, bbox):
+    from scripts.import_london_buildings import parse_buildings, project_rows
+
+    rows = parse_buildings(path, bbox)
+    project_rows(rows)
+    return rows

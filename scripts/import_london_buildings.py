@@ -42,6 +42,10 @@ Usage:
 
     # Then import chunk by chunk (check DB disk headroom between chunks).
     python scripts/import_london_buildings.py greater-london-latest.osm.pbf --bbox 51.28,-0.51,51.49,-0.11
+
+    # A tile that logged "(no survey)": re-measure it, same --bbox as its
+    # chunk, swapping in LiDAR heights in place.
+    python scripts/import_london_buildings.py greater-london-latest.osm.pbf --bbox 51.28,-0.11,51.49,0.34 --redo-tiles TQ3575
 """
 import argparse
 import json
@@ -78,6 +82,8 @@ ROOF_PERCENTILE = 90
 THROTTLE_ATTEMPTS = 6
 THROTTLE_WAIT_S = 120
 NETWORK_ATTEMPTS = 4
+NOT_FOUND_ATTEMPTS = 3
+NOT_FOUND_WAIT_S = 60
 
 HEIGHT_TAGS = ("building", "height", "building:height", "building:levels")
 
@@ -209,24 +215,36 @@ def choose_height(lidar: float | None, tags: dict) -> tuple[float, str]:
     return _parse_height(tags), OSM_SOURCE
 
 
+def _get(url: str):
+    for attempt in range(1, NETWORK_ATTEMPTS + 1):
+        try:
+            return requests.get(url, timeout=600)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == NETWORK_ATTEMPTS:
+                raise
+            print(f"  {url}: download failed (attempt {attempt}), retrying")
+            time.sleep(10 * attempt)
+
+
 def download_tile(product: str, ref: str, cache_dir: Path) -> Path | None:
-    """The tile's zip, or None if the EA has no survey for it (404)."""
-    for attempt in range(1, THROTTLE_ATTEMPTS + 1):
-        for net_attempt in range(1, NETWORK_ATTEMPTS + 1):
-            try:
-                resp = requests.get(tile_url(product, ref), timeout=600)
-                break
-            except (requests.ConnectionError, requests.Timeout):
-                if net_attempt == NETWORK_ATTEMPTS:
-                    raise
-                print(f"  {product} {ref}: download failed (attempt {net_attempt}), retrying")
-                time.sleep(10 * net_attempt)
+    """The tile's zip, or None if the EA has no survey for it (404 every
+    time — the server has also answered a one-off 404 for a real tile)."""
+    not_found = throttled = 0
+    while True:
+        resp = _get(tile_url(product, ref))
         if resp.status_code == 404:
-            return None
-        if resp.status_code == 403 and attempt < THROTTLE_ATTEMPTS:
-            print(f"  {product} {ref}: throttled, waiting {THROTTLE_WAIT_S}s")
-            time.sleep(THROTTLE_WAIT_S)
+            not_found += 1
+            if not_found >= NOT_FOUND_ATTEMPTS:
+                return None
+            print(f"  {product} {ref}: 404, checking again in {NOT_FOUND_WAIT_S}s")
+            time.sleep(NOT_FOUND_WAIT_S)
             continue
+        if resp.status_code == 403:
+            throttled += 1
+            if throttled < THROTTLE_ATTEMPTS:
+                print(f"  {product} {ref}: throttled, waiting {THROTTLE_WAIT_S}s")
+                time.sleep(THROTTLE_WAIT_S)
+                continue
         resp.raise_for_status()
         break
     path = cache_dir / f"{product}_{ref}.zip"
@@ -330,6 +348,53 @@ def run_import(pbf_path: str, bbox: tuple[float, float, float, float], cache_dir
     return total
 
 
+def redo_tiles(pbf_path: str, bbox: tuple[float, float, float, float], refs: list[str], cache_dir: Path) -> int:
+    """Re-measures the given tiles of an already-imported chunk and swaps in
+    LiDAR heights for rows that got OSM fallbacks (e.g. a tile whose survey
+    looked missing on the first run). Updates in place — matched by exact
+    footprint — so nothing is deleted or duplicated. Returns rows updated."""
+    from sqlalchemy import text
+
+    from src.database import SessionLocal
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    rows = parse_buildings(pbf_path, bbox)
+    project_rows(rows)
+    groups = group_by_tile(rows)
+    update = text(
+        "UPDATE osm_buildings SET height = :height, source = :source "
+        "WHERE region = :region AND source = :old_source "
+        "AND min_lat BETWEEN :lat_lo AND :lat_hi AND footprint = :footprint"
+    )
+    db = SessionLocal()
+    updated = 0
+    try:
+        for ref in refs:
+            tile_rows = groups.get(ref, [])
+            heights = tile_heights(ref, tile_rows, cache_dir) if tile_rows else None
+            if heights is None:
+                print(f"{ref}: still no survey, left as is")
+                continue
+            tile_updated = 0
+            for r, lidar in zip(tile_rows, heights):
+                height, source = choose_height(lidar, r["tags"])
+                if source != LIDAR_SOURCE:
+                    continue
+                tile_updated += db.execute(update, {
+                    "height": height, "source": source, "region": REGION, "old_source": OSM_SOURCE,
+                    # min_lat is a single-precision FLOAT in MySQL; the
+                    # window only narrows the index scan, footprint decides.
+                    "lat_lo": r["min_lat"] - 1e-4, "lat_hi": r["min_lat"] + 1e-4,
+                    "footprint": json.dumps(r["footprint"]),
+                }).rowcount
+            db.commit()
+            updated += tile_updated
+            print(f"{ref}: {tile_updated} of {len(tile_rows)} buildings now have LiDAR heights", flush=True)
+    finally:
+        db.close()
+    return updated
+
+
 if __name__ == "__main__":
     import pyproj
 
@@ -338,6 +403,8 @@ if __name__ == "__main__":
     parser.add_argument("--bbox", required=True, help="s,w,n,e — import only this chunk")
     parser.add_argument("--dry-run", action="store_true", help="download + measure, report counts only, no DB writes")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
+    parser.add_argument("--redo-tiles", help="comma-separated tile refs (e.g. TQ3575) of an already-imported "
+                                             "chunk to re-measure, updating OSM-fallback heights in place")
     args = parser.parse_args()
 
     # Lets pyproj fetch the OSTN15 grid (cdn.proj.org) so WGS84 -> BNG is
@@ -349,4 +416,8 @@ if __name__ == "__main__":
     if not any("OSTN15" in g for g in grids):
         sys.exit(f"OSTN15 grid unavailable (used {used.description!r}); refusing to import")
 
-    run_import(args.pbf_path, tuple(float(v) for v in args.bbox.split(",")), args.cache_dir, args.dry_run)
+    bbox = tuple(float(v) for v in args.bbox.split(","))
+    if args.redo_tiles:
+        redo_tiles(args.pbf_path, bbox, args.redo_tiles.split(","), args.cache_dir)
+    else:
+        run_import(args.pbf_path, bbox, args.cache_dir, args.dry_run)
