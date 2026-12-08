@@ -7,6 +7,8 @@ import { AuthModalProvider, useAuthModal } from "./context/AuthModalContext";
 import Navbar from "./components/Navbar";
 import { track } from "./analytics";
 import { getCurrentPosition } from "./utils/geolocation";
+import { Capacitor } from "@capacitor/core";
+import { markHomeSeen, shouldSkipHome } from "./utils/firstOpen";
 
 const HomePage = lazy(() => import("./pages/HomePage"));
 const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage"));
@@ -18,6 +20,18 @@ const MySpotsPage = lazy(() => import("./pages/MySpotsPage"));
 const SharedRoutePage = lazy(() => import("./pages/SharedRoutePage"));
 const SharedSpotPage = lazy(() => import("./pages/SharedSpotPage"));
 const AboutPage = lazy(() => import("./pages/AboutPage"));
+
+// In the phone app, the "to the sun" home page is only for the very first
+// open; after that the app opens straight to route planning.
+function HomeRoute() {
+  const isNative = Capacitor.isNativePlatform();
+  const skip = shouldSkipHome({ isNative, storage: localStorage });
+  useEffect(() => {
+    if (isNative && !skip) markHomeSeen(localStorage);
+  }, [isNative, skip]);
+  if (skip) return <Navigate to="/plan" replace />;
+  return <HomePage />;
+}
 const PrivacyPolicyPage = lazy(() => import("./pages/PrivacyPolicyPage"));
 
 function ProtectedRoute({ children }) {
@@ -112,7 +126,7 @@ function Layout() {
       <div style={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
         <Suspense fallback={<div style={{ flex: 1, background: "var(--color-bg)" }} />}>
           <Routes>
-            <Route path="/" element={<HomePage />} />
+            <Route path="/" element={<HomeRoute />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/privacy" element={<PrivacyPolicyPage />} />
             <Route path="/share/spot/:token" element={<SharedSpotPage />} />
