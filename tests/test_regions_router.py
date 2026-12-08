@@ -7,7 +7,7 @@ def test_list_regions_returns_all_covered_regions(client):
     response = client.get("/regions")
     data = response.json()
     ids = {region["id"] for region in data["regions"]}
-    assert ids == {"vienna", "nyc", "la", "telaviv", "stuttgart", "berlin"}
+    assert ids == {"vienna", "nyc", "la", "telaviv", "stuttgart", "berlin", "london"}
 
 
 def test_list_regions_shape(client):
@@ -28,6 +28,7 @@ def test_list_regions_display_names(client):
     assert by_id["telaviv"] == "Tel Aviv"
     assert by_id["stuttgart"] == "Stuttgart"
     assert by_id["berlin"] == "Berlin"
+    assert by_id["london"] == "London"
 
 
 def test_notify_me_requires_auth(client):

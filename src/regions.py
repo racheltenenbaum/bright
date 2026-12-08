@@ -16,6 +16,7 @@ REGION_BOUNDS: dict[str, tuple[float, float, float, float]] = {
     "telaviv": (32.02, 34.74, 32.15, 34.85),
     "stuttgart": (48.69, 9.03, 48.87, 9.32),
     "berlin": (52.33, 13.08, 52.68, 13.77),
+    "london": (51.28, -0.52, 51.70, 0.34),
 }
 
 # Display names for regions with data coverage, shown to end users (e.g. the
@@ -28,6 +29,7 @@ REGION_DISPLAY_NAMES: dict[str, str] = {
     "telaviv": "Tel Aviv",
     "stuttgart": "Stuttgart",
     "berlin": "Berlin",
+    "london": "London",
 }
 
 

@@ -276,9 +276,15 @@ def test_region_for_bbox_berlin():
     assert _region_for_bbox(52.52, 13.40, 52.53, 13.42) == "berlin"
 
 
+def test_region_for_bbox_london_either_side_of_the_meridian():
+    # Westminster (west of 0°) and Greenwich (east of it).
+    assert _region_for_bbox(51.50, -0.13, 51.51, -0.12) == "london"
+    assert _region_for_bbox(51.47, 0.00, 51.48, 0.01) == "london"
+
+
 def test_region_for_bbox_unimported_area():
-    # London — not one of our pre-loaded regions.
-    assert _region_for_bbox(51.50, -0.10, 51.51, -0.09) is None
+    # Paris — not one of our pre-loaded regions.
+    assert _region_for_bbox(48.85, 2.34, 48.86, 2.35) is None
 
 
 def test_region_for_bbox_straddling_boundary_is_unimported():
