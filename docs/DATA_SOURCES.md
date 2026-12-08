@@ -258,8 +258,17 @@ the About page.
   ~65MB per product, deleted after use. Throttled with 403 after ~20 quick
   requests; the script waits it out.
 
+- **Staging** imported 2026-12-08 in 4 `--bbox` quadrants split at 51.49N /
+  0.11W: 297,906 + 283,557 + 279,314 + 339,852 = **1,200,629** buildings.
+  Seven tiles hit a spurious 404 on the first pass (TQ3055, TQ3575, TQ4560,
+  TL3000, TQ0590, TQ1595, TQ3075) and were fixed with `--redo-tiles`.
+  Final: 1,174,698 LiDAR heights, 25,931 OSM fallbacks (2.2%).
+- **Production** copied from staging 2026-12-08 with `scripts/copy_region.py`
+  (counts match exactly), after the daily backup that already held Berlin.
+
 **Roads** — OSM, same Geofabrik extract, `import_osm_roads.py --bbox
-51.28,-0.52,51.70,0.34`.
+51.28,-0.52,51.70,0.34`: **2,258,100** edges. Staging and production
+2026-12-08.
 
 **Trees** — not yet. Candidates: OSM tree rows (`import_tree_rows.py`), or
 the GLA's "Local Authority Maintained Trees" dataset (London Datastore).
